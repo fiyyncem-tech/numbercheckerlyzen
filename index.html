@@ -1,0 +1,442 @@
+
+/********************************************************
+ ZEN CALLER
+ Single-file Google Apps Script + HTML
+ Consent-based phone lookup prototype
+*********************************************************/
+
+const CONFIG = {
+  SHEET_NAME: "Records",
+  APP_NAME: "ZEN CALLER"
+};
+
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("Create a spreadsheet-bound script first.");
+
+  let sh = ss.getSheetByName(CONFIG.SHEET_NAME);
+  if (!sh) sh = ss.insertSheet(CONFIG.SHEET_NAME);
+
+  if (sh.getLastRow() === 0) {
+    sh.appendRow([
+      "Phone",
+      "Name",
+      "Consent",
+      "Status",
+      "Created"
+    ]);
+  }
+
+  return "ZEN CALLER DATABASE READY";
+}
+
+function doGet() {
+  return HtmlService.createHtmlOutput(getHTML())
+    .setTitle(CONFIG.APP_NAME)
+    .addMetaTag("viewport", "width=device-width, initial-scale=1");
+}
+
+function normalize(phone) {
+  return String(phone || "")
+    .replace(/\D/g, "")
+    .replace(/^0/, "60");
+}
+
+function getSheet() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet()
+    .getSheetByName(CONFIG.SHEET_NAME);
+
+  if (!sh) throw new Error("Run setup() first.");
+  return sh;
+}
+
+/* PUBLIC SEARCH */
+
+function searchNumber(phone) {
+  phone = normalize(phone);
+
+  if (phone.length < 9 || phone.length > 15) {
+    throw new Error("Invalid phone number.");
+  }
+
+  const rows = getSheet().getDataRange().getValues();
+
+  for (let i = 1; i < rows.length; i++) {
+    if (
+      normalize(rows[i][0]) === phone &&
+      rows[i][2] === true &&
+      rows[i][3] === "VERIFIED"
+    ) {
+      return {
+        found: true,
+        name: String(rows[i][1]),
+        status: "OWNER-CONSENTED RECORD"
+      };
+    }
+  }
+
+  return {
+    found: false,
+    name: "Unknown Caller",
+    status: "NO VERIFIED RECORD"
+  };
+}
+
+/* PUBLIC SUBMISSION */
+
+function addRecord(phone, name, consent) {
+  phone = String(phone || "").trim();
+  name = String(name || "").trim();
+
+  if (consent !== true) {
+    throw new Error("Consent is required.");
+  }
+
+  if (
+    normalize(phone).length < 9 ||
+    normalize(phone).length > 15 ||
+    name.length < 3 ||
+    name.length > 100
+  ) {
+    throw new Error("Invalid information.");
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+
+  try {
+    const sh = getSheet();
+    const rows = sh.getDataRange().getValues();
+
+    for (let i = 1; i < rows.length; i++) {
+      if (normalize(rows[i][0]) === normalize(phone)) {
+        throw new Error("This number already has a record.");
+      }
+    }
+
+    sh.appendRow([
+      phone,
+      name,
+      true,
+      "PENDING",
+      new Date()
+    ]);
+
+    return "Submission received. Awaiting owner review.";
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/*
+ Owner operations must be protected before public deployment.
+ These functions are intentionally not exposed through the
+ public HTML interface.
+*/
+
+function ownerList() {
+  const rows = getSheet().getDataRange().getValues();
+
+  return rows.slice(1).map((r, i) => ({
+    id: i + 2,
+    phone: String(r[0]),
+    name: String(r[1]),
+    status: String(r[3])
+  }));
+}
+
+function ownerVerify(row) {
+  const sh = getSheet();
+  const id = Number(row);
+
+  if (!Number.isInteger(id) || id < 2 || id > sh.getLastRow()) {
+    throw new Error("Invalid record.");
+  }
+
+  const consent = sh.getRange(id, 3).getValue();
+  if (consent !== true) {
+    throw new Error("Consent not recorded.");
+  }
+
+  sh.getRange(id, 4).setValue("VERIFIED");
+  return "Record verified.";
+}
+
+function ownerDelete(row) {
+  const sh = getSheet();
+  const id = Number(row);
+
+  if (!Number.isInteger(id) || id < 2 || id > sh.getLastRow()) {
+    throw new Error("Invalid record.");
+  }
+
+  sh.deleteRow(id);
+  return "Record deleted.";
+}
+
+/* WEBSITE HTML */
+
+function getHTML() {
+return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#07110b">
+<title>ZEN CALLER</title>
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+ background:#07110b;
+ color:#eaffef;
+ font-family:Arial,sans-serif;
+ min-height:100vh;
+}
+header{
+ padding:22px;
+ background:#102319;
+ border-bottom:1px solid #285039;
+}
+.logo{
+ font-size:26px;
+ font-weight:900;
+ color:#4cff91;
+}
+.logo span{color:white}
+header p{
+ color:#91a998;
+ font-size:11px;
+ margin-top:6px;
+ letter-spacing:2px;
+}
+main{
+ max-width:650px;
+ margin:35px auto;
+ padding:15px;
+}
+h1{font-size:30px;margin-bottom:10px}
+h2{font-size:22px;margin-bottom:10px}
+h3{margin-bottom:12px}
+.desc{
+ color:#9bb4a2;
+ font-size:13px;
+ line-height:1.7;
+ margin-bottom:25px;
+}
+.card{
+ background:#102017;
+ border:1px solid #285039;
+ border-radius:17px;
+ padding:21px;
+ margin-bottom:18px;
+}
+label{
+ display:block;
+ font-size:12px;
+ color:#9bb4a2;
+ margin:12px 0 7px;
+}
+input{
+ width:100%;
+ padding:15px;
+ background:#07130c;
+ border:1px solid #31523b;
+ color:white;
+ border-radius:10px;
+ outline:none;
+ font-size:14px;
+}
+input:focus{border-color:#4cff91}
+button{
+ width:100%;
+ padding:15px;
+ background:#43ed83;
+ color:#062010;
+ border:0;
+ border-radius:10px;
+ font-weight:bold;
+ cursor:pointer;
+ margin-top:12px;
+}
+button.secondary{
+ background:#263e2d;
+ color:white;
+}
+button.danger{
+ background:#6c2929;
+ color:white;
+}
+.result{
+ display:none;
+ margin-top:20px;
+ padding:17px;
+ background:#08150d;
+ border-radius:12px;
+ border:1px solid #294b34;
+}
+.resultName{
+ font-size:23px;
+ font-weight:bold;
+ margin:12px 0;
+}
+.status{
+ display:inline-block;
+ background:#17482b;
+ color:#72ffa4;
+ border-radius:20px;
+ padding:7px 10px;
+ font-size:10px;
+}
+.small{
+ color:#91a99a;
+ font-size:12px;
+ line-height:1.7;
+ margin-top:12px;
+}
+#owner{display:none;margin-top:20px}
+.item{
+ background:#08150d;
+ border:1px solid #294332;
+ border-radius:10px;
+ padding:14px;
+ margin-top:10px;
+ overflow-wrap:anywhere;
+}
+.item p{
+ color:#9bb4a2;
+ font-size:12px;
+ margin-top:8px;
+}
+footer{
+ text-align:center;
+ padding:30px 15px;
+ color:#60796a;
+ font-size:11px;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+ <div class="logo">ZEN<span> CALLER</span></div>
+ <p>COMMUNITY PHONE LOOKUP SYSTEM</p>
+</header>
+
+<main>
+
+<h1>Who is calling?</h1>
+<p class="desc">
+Search phone numbers using consent-based community records.
+</p>
+
+<section class="card">
+ <h3>Phone Lookup</h3>
+ <label>PHONE NUMBER</label>
+ <input id="phone" placeholder="+60 12-345 6789">
+ <button onclick="searchNumber()">SEARCH NUMBER ↗</button>
+
+ <div class="result" id="result">
+  <div class="resultName" id="resultName">Unknown Caller</div>
+  <span class="status" id="resultStatus">UNVERIFIED</span>
+  <p class="small" id="resultInfo"></p>
+ </div>
+</section>
+
+<section class="card">
+ <h3>Submit Your Own Record</h3>
+ <p class="small">
+Submit your own information or information you are authorized to provide.
+All submissions remain pending until reviewed.
+ </p>
+
+ <label>PHONE NUMBER</label>
+ <input id="newPhone" placeholder="+60...">
+
+ <label>FULL NAME</label>
+ <input id="newName" placeholder="Your full name">
+
+ <label>
+  <input type="checkbox" id="consent" style="width:auto">
+  I confirm I own this number or have permission to submit this information.
+ </label>
+
+ <button onclick="submitRecord()">SUBMIT RECORD</button>
+</section>
+
+<section class="card">
+ <h3>Owner Dashboard</h3>
+ <p class="small">
+Owner access is not enabled in this public prototype.
+Manage records directly in your private Google Sheet.
+ </p>
+</section>
+
+<p class="small">
+ZEN CALLER does not access private telecommunications,
+banking or government identity databases.
+</p>
+
+</main>
+
+<footer>ZEN CALLER © 2026</footer>
+
+<script>
+function searchNumber(){
+ const phone=document.getElementById("phone").value.trim();
+
+ if(!phone){
+  alert("Enter a phone number.");
+  return;
+ }
+
+ google.script.run
+ .withSuccessHandler(function(r){
+  document.getElementById("result").style.display="block";
+  document.getElementById("resultName").textContent=r.name;
+  document.getElementById("resultStatus").textContent=r.status;
+  document.getElementById("resultInfo").textContent=
+   r.found
+   ? "Name submitted with owner consent. This is not government identity verification."
+   : "No verified consent-based record found.";
+ })
+ .withFailureHandler(function(e){
+  alert(e.message);
+ })
+ .searchNumber(phone);
+}
+
+function submitRecord(){
+ const phone=document.getElementById("newPhone").value;
+ const name=document.getElementById("newName").value;
+ const consent=document.getElementById("consent").checked;
+
+ if(!consent){
+  alert("Consent is required.");
+  return;
+ }
+
+ if(!phone.trim()||!name.trim()){
+  alert("Complete all fields.");
+  return;
+ }
+
+ google.script.run
+ .withSuccessHandler(function(msg){
+  alert(msg);
+  document.getElementById("newPhone").value="";
+  document.getElementById("newName").value="";
+  document.getElementById("consent").checked=false;
+ })
+ .withFailureHandler(function(e){
+  alert(e.message);
+ })
+ .addRecord(phone,name,consent);
+}
+</script>
+
+</body>
+</html>`;
+}
